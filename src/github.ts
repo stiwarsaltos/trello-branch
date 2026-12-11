@@ -152,6 +152,15 @@ export function branchExists(branches: RepoBranches, name: string) {
   );
 }
 
+export async function fetchOrigin(repoPath: string) {
+  const git = simpleGit(repoPath);
+  try {
+    await git.fetch(["--prune", "origin"]);
+  } catch {
+    // Sin remoto, sin red o sin permiso de fetch.
+  }
+}
+
 export async function createLocalBranch(
   repoPath: string,
   branchName: string,
@@ -228,7 +237,7 @@ export async function hasOpenPullRequest(
 }
 
 /**
- * Deja el repo en la rama de la tarea: la ocupa si ya existe, o la crea desde HEAD.
+ * Deja el repo en la rama de la tarea: hace checkout si ya existe, o la crea desde HEAD.
  * Conserva cambios locales (staged/unstaged).
  */
 export async function ensureTaskBranch(repoPath: string, branchName: string) {
@@ -273,6 +282,38 @@ export async function checkoutBranch(repoPath: string, branchName: string) {
     `No se pudo volver a "${branchName}" en ${branches.root}. ` +
     `Ramas locales: ${branches.locals.join(", ") || "(ninguna)"}.`
   );
+}
+
+/**
+ * Borra una rama local y en origin. Si es la rama actual, vuelve a la base antes.
+ * Los cambios sin commit se quedan en el working tree.
+ */
+export async function deleteBranch(
+  repoPath: string,
+  branchName: string,
+  baseBranch: string
+) {
+  const git = simpleGit(repoPath);
+  const branches = await getRepoBranches(repoPath);
+  const local = branches.locals.includes(branchName);
+  const remoteName = `origin/${branchName}`;
+  const remote = branches.remotes.includes(remoteName);
+  if (!local && !remote) {
+    return;
+  }
+
+  if (branches.current === branchName) {
+    await checkoutBranch(repoPath, baseBranch);
+  }
+
+  if (local) {
+    await git.branch(["-D", branchName]);
+  }
+
+  if (remote) {
+    await git.push(["origin", "--delete", branchName]);
+    await git.raw(["branch", "-dr", remoteName]).catch(() => undefined);
+  }
 }
 
 function baseRef(branches: RepoBranches, baseBranch: string) {

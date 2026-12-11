@@ -19,7 +19,9 @@ import {
   checkoutBranch,
   commitStaged,
   createPullRequest,
+  deleteBranch,
   ensureTaskBranch,
+  fetchOrigin,
   getChangeSummary,
   getRepoBranches,
   GithubAuthError,
@@ -49,9 +51,7 @@ import {
 import { TrelloTreeProvider } from "./treeView";
 import { descriptionForPr, formatMetaLine, parseCardMeta, sanitizeForPr } from "./cardMeta";
 import { buildCommitFromDiff } from "./commitMessage";
-import { runProjectCodeReview } from "./codeReview";
 import { previewCardImage } from "./imagePreview";
-import { resolveCodeReviewRunner } from "./projectManifest";
 import {
   addCatalogBoard,
   linkCatalogBoard,
@@ -230,20 +230,28 @@ async function pickOpenTask(
   return picked?.task;
 }
 
+type BranchPlan = {
+  name: string;
+  /** La rama existe y no tiene PR abierto: hay que borrarla y crearla de nuevo. */
+  recreate: boolean;
+};
+
 async function resolveBranchName(
   defaultName: string,
   repoPath: string,
   branches: RepoBranches,
   githubToken: string
-): Promise<string | undefined> {
+): Promise<BranchPlan | undefined> {
   if (!branchExists(branches, defaultName)) {
-    return defaultName;
+    return { name: defaultName, recreate: false };
   }
 
   const inUse = await hasOpenPullRequest(repoPath, defaultName, githubToken);
   if (!inUse) {
-    trace(`La rama "${defaultName}" ya existe y no está en uso; se ocupa.`);
-    return defaultName;
+    trace(
+      `La rama "${defaultName}" existe y no tiene PR abierto; se elimina y se crea de nuevo.`
+    );
+    return { name: defaultName, recreate: true };
   }
 
   trace(`La rama "${defaultName}" tiene un PR abierto; pidiendo nombre alternativo.`);
@@ -275,7 +283,7 @@ async function resolveBranchName(
 
     const name = proposed.trim();
     if (!branchExists(branches, name) && BRANCH_NAME_PATTERN.test(name)) {
-      return name;
+      return { name, recreate: false };
     }
   }
 }
@@ -341,12 +349,6 @@ async function validateCompanionRepo(companionPath: string) {
   } catch (error) {
     throw new Error(
       `El companion no es un repo git válido (${resolved}): ${errorMessage(error)}`
-    );
-  }
-  const runner = await resolveCodeReviewRunner(resolved);
-  if (!runner) {
-    throw new Error(
-      `El companion (${resolved}) no tiene script "code-review" en package.json ni composer.json.`
     );
   }
   return resolved;
@@ -978,10 +980,11 @@ export function activate(context: vscode.ExtensionContext) {
         return;
       }
 
-      let branchName: string | undefined;
+      let branchPlan: BranchPlan | undefined;
       try {
+        await fetchOrigin(currentRoot);
         const currentBranches = await getRepoBranches(currentRoot);
-        branchName = await resolveBranchName(
+        branchPlan = await resolveBranchName(
           active.branchName,
           currentRoot,
           currentBranches,
@@ -994,10 +997,11 @@ export function activate(context: vscode.ExtensionContext) {
         reportError("No se pudo comprobar si la rama ya tiene un PR", error);
         return;
       }
-      if (!branchName) {
+      if (!branchPlan) {
         trace("Creación de rama cancelada al terminar.");
         return;
       }
+      const branchName = branchPlan.name;
       if (branchName !== active.branchName) {
         active = { ...active, branchName };
         await saveActiveTask(globalState, active, workspaceState);
@@ -1005,40 +1009,18 @@ export function activate(context: vscode.ExtensionContext) {
       }
 
       try {
+        if (branchPlan.recreate) {
+          await deleteBranch(currentRoot, branchName, baseBranch);
+          trace(`Rama sin uso eliminada: ${branchName} en ${currentRoot}`);
+        }
         const branchAction = await ensureTaskBranch(currentRoot, branchName);
         trace(
           branchAction === "created"
             ? `Rama creada: ${branchName} en ${currentRoot}`
-            : `Rama ocupada: ${branchName} en ${currentRoot} (${branchAction})`
+            : `Rama en uso: ${branchName} en ${currentRoot} (${branchAction})`
         );
       } catch (error) {
         reportError("No se pudo usar la rama de la tarea", error);
-        return;
-      }
-
-      let review;
-      try {
-        review = await vscode.window.withProgress(
-          {
-            location: vscode.ProgressLocation.Notification,
-            title: `Code review en ${activeRepo.label}...`,
-          },
-          () => runProjectCodeReview(currentRoot)
-        );
-      } catch (error) {
-        reportError("No se pudo ejecutar el code review", error);
-        return;
-      }
-
-      trace(
-        `Code review (${review.runner.label}): ${review.runner.shellCommand} → exit ${review.exitCode}`
-      );
-
-      if (!review.ok) {
-        vscode.window.showErrorMessage(
-          `Code review falló en ${activeRepo.label} (${review.runner.label}). ` +
-            `Si el error es "Premature close", reintenta; suele ser un corte temporal de la API.`
-        );
         return;
       }
 
@@ -1047,7 +1029,7 @@ export function activate(context: vscode.ExtensionContext) {
           {
             label: "Aprobar → commit + push + PR",
             description: active.branchName,
-            detail: `Code review OK en ${activeRepo.label}. PR hacia ${baseBranch}`,
+            detail: `PR hacia ${baseBranch} en ${activeRepo.label}`,
             action: "approve" as const,
           },
           {
@@ -1056,7 +1038,7 @@ export function activate(context: vscode.ExtensionContext) {
           },
         ],
         {
-          title: "Code review OK",
+          title: "Terminar en este repo",
           placeHolder: "Confirma para crear commit, push y PR en este repo",
         }
       );
