@@ -6,6 +6,7 @@ import {
   getActiveTasks,
   removeActiveTask,
   saveActiveTask,
+  shouldMoveCardOnFinish,
   uniqueBranchName,
 } from "../taskState";
 
@@ -97,6 +98,39 @@ suite("tareas en paralelo", () => {
     assert.strictEqual(tasks.length, 1);
     assert.strictEqual(tasks[0].cardId, "legacy");
     assert.strictEqual(getActiveTask(state)?.cardId, "legacy");
+  });
+
+  test("sin repos done no se mueve la tarjeta al terminar", () => {
+    assert.strictEqual(
+      shouldMoveCardOnFinish(task({ cardId: "a", cardName: "A", repos: [] })),
+      false
+    );
+    assert.strictEqual(
+      shouldMoveCardOnFinish(
+        task({
+          cardId: "a",
+          cardName: "A",
+          repos: [
+            { root: "/front", label: "front", status: "skipped" },
+            { root: "/api", label: "api", status: "skipped" },
+          ],
+        })
+      ),
+      false
+    );
+    assert.strictEqual(
+      shouldMoveCardOnFinish(
+        task({
+          cardId: "a",
+          cardName: "A",
+          repos: [
+            { root: "/front", label: "front", status: "done", prUrl: "https://example" },
+            { root: "/api", label: "api", status: "skipped" },
+          ],
+        })
+      ),
+      true
+    );
   });
 
   test("getActiveTask sin cardId es undefined si hay varias", async () => {

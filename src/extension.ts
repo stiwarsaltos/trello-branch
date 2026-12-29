@@ -10,6 +10,7 @@ import {
 import {
   GITHUB_AUTH_PROVIDER,
   loginWithGithub,
+  logoutFromGithub,
   requireGithubSession,
 } from "./githubAuth";
 import { commentOnCard, getAssignedCardsForBoard, getBoards, getCard, getList, moveCard, moveCardToNextList, moveCardToPreviousList } from "./trello";
@@ -45,6 +46,7 @@ import {
   repoLabel,
   saveActiveTask,
   sameRepoRoot,
+  shouldMoveCardOnFinish,
   uniqueBranchName,
   updateActiveRepo,
 } from "./taskState";
@@ -489,10 +491,22 @@ export function activate(context: vscode.ExtensionContext) {
     "trelloBranch.githubLogout",
     async () => {
       trace("Comando: GitHub cerrar sesión");
-      treeProvider.refresh();
-      vscode.window.showInformationMessage(
-        "GitHub se cierra desde Cuentas del editor (esquina inferior) → GitHub → Sign Out."
-      );
+      try {
+        const result = await logoutFromGithub();
+        treeProvider.refresh();
+        if (result === "none") {
+          vscode.window.showInformationMessage("No hay sesión de GitHub abierta.");
+          return;
+        }
+        if (result === "cancelled") {
+          trace("Cierre de sesión de GitHub cancelado.");
+          return;
+        }
+        trace("Sesión de GitHub cerrada.");
+        vscode.window.showInformationMessage("Sesión de GitHub cerrada.");
+      } catch (error) {
+        reportError("No se pudo cerrar la sesión de GitHub", error);
+      }
     }
   );
 
@@ -923,6 +937,21 @@ export function activate(context: vscode.ExtensionContext) {
       return;
     }
 
+    const alreadyDone = closed.some(repo => repo.status === "done");
+    if (!alreadyDone && openScans.every(scan => !scan.hasChanges)) {
+      trace("Sin cambios detectados; se termina la tarea sin mover la tarjeta.");
+      await removeActiveTask(globalState, workspaceState, active.cardId);
+      treeProvider.refresh();
+      const stillOpen = getActiveTasks(globalState, workspaceState);
+      vscode.window.showInformationMessage(
+        `Tarea terminada. No se detectaron cambios; la tarjeta no se movió.` +
+          (stillOpen.length
+            ? ` Siguen en curso: ${stillOpen.map(t => t.cardName).join(", ")}.`
+            : "")
+      );
+      return;
+    }
+
     const selectedRoots = await confirmReposToClose(openScans);
     if (!selectedRoots) {
       return;
@@ -1120,38 +1149,45 @@ export function activate(context: vscode.ExtensionContext) {
       return;
     }
 
+    const shouldMove = shouldMoveCardOnFinish(active);
     let finishComment: string | undefined;
-    try {
-      finishComment = await buildFinishCardComment(active.repos, baseBranch);
-    } catch (error) {
-      trace(`No se pudo armar el comentario de Trello: ${errorMessage(error)}`);
+    if (shouldMove) {
+      try {
+        finishComment = await buildFinishCardComment(active.repos, baseBranch);
+      } catch (error) {
+        trace(`No se pudo armar el comentario de Trello: ${errorMessage(error)}`);
+      }
     }
 
     let movedTo: string | undefined;
-    try {
-      const card = await getCard(TRELLO_APP_KEY, token, active.cardId);
-      const moved = await moveCardToNextList(
-        TRELLO_APP_KEY, token, active.cardId, card.idList
-      );
-      movedTo = moved.to.name;
-      trace(`Tarjeta movida: ${moved.from.name} → ${moved.to.name}`);
-    } catch (error) {
-      reportError("No se pudo mover la tarjeta", error);
-      return;
-    }
-
-    if (finishComment) {
+    if (shouldMove) {
       try {
-        await commentOnCard(
-          TRELLO_APP_KEY,
-          token,
-          active.cardId,
-          finishComment
+        const card = await getCard(TRELLO_APP_KEY, token, active.cardId);
+        const moved = await moveCardToNextList(
+          TRELLO_APP_KEY, token, active.cardId, card.idList
         );
-        trace(`Comentario en tarjeta: ${finishComment.replace(/\n/g, " | ")}`);
+        movedTo = moved.to.name;
+        trace(`Tarjeta movida: ${moved.from.name} → ${moved.to.name}`);
       } catch (error) {
-        reportError("No se pudo comentar la tarjeta", error);
+        reportError("No se pudo mover la tarjeta", error);
+        return;
       }
+
+      if (finishComment) {
+        try {
+          await commentOnCard(
+            TRELLO_APP_KEY,
+            token,
+            active.cardId,
+            finishComment
+          );
+          trace(`Comentario en tarjeta: ${finishComment.replace(/\n/g, " | ")}`);
+        } catch (error) {
+          reportError("No se pudo comentar la tarjeta", error);
+        }
+      }
+    } else {
+      trace("Ningún repo cerró con PR; la tarjeta no se mueve.");
     }
 
     const stillOpen = getActiveTasks(globalState, workspaceState).filter(
@@ -1177,7 +1213,9 @@ export function activate(context: vscode.ExtensionContext) {
     await removeActiveTask(globalState, workspaceState, active.cardId);
     treeProvider.refresh();
     vscode.window.showInformationMessage(
-      `Tarea terminada. Tarjeta en "${movedTo}".` +
+      (movedTo
+        ? `Tarea terminada. Tarjeta en "${movedTo}".`
+        : "Tarea terminada. No se detectaron cambios; la tarjeta no se movió.") +
         (prSummary ? ` PRs: ${prSummary}` : "") +
         (stillOpen.length
           ? ` Siguen en curso: ${stillOpen.map(t => t.cardName).join(", ")}.`

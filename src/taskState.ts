@@ -128,6 +128,11 @@ export function allReposClosed(task: ActiveTask) {
   return task.repos.every(r => r.status === "done" || r.status === "skipped");
 }
 
+/** La tarjeta avanza solo si algún repo cerró con PR. */
+export function shouldMoveCardOnFinish(task: ActiveTask) {
+  return task.repos.some(r => r.status === "done");
+}
+
 export function pendingRepoLabels(task: ActiveTask) {
   return task.repos
     .filter(r => r.status === "pending")

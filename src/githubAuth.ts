@@ -48,6 +48,25 @@ export async function loginWithGithub(options?: {
   return getGithubUser(session.accessToken);
 }
 
+/**
+ * Cierra la cuenta GitHub del editor. VS Code no expone removeSession al
+ * consumidor; `_signOutOfAccount` es el mismo comando del menú Cuentas.
+ */
+export async function logoutFromGithub(): Promise<"signed-out" | "cancelled" | "none"> {
+  const session = await getGithubEditorSession({ silent: true });
+  if (!session) {
+    return "none";
+  }
+
+  await vscode.commands.executeCommand("_signOutOfAccount", {
+    providerId: GITHUB_AUTH_PROVIDER,
+    accountLabel: session.account.label,
+  });
+
+  const still = await getGithubEditorSession({ silent: true });
+  return still ? "cancelled" : "signed-out";
+}
+
 export async function requireGithubSession(): Promise<
   { token: string; user: GithubUser } | undefined
 > {
