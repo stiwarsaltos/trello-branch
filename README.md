@@ -45,7 +45,15 @@ El RUC se lee del campo **RUC EMPRESA** en Amazing Fields (Power-Up), descomprim
 
 ## Empaquetar
 
-Al fusionar en `main`, GitHub Actions genera el `.vsix` y lo publica en un Release con el tag de `version` en `package.json` (por ejemplo `v1.7.0`). Si ese tag ya existe, reemplaza el archivo.
+Al fusionar o pushear en `main`, GitHub Actions sube la versión según los commits desde el último tag, genera el `.vsix` y lo publica en un Release:
+
+| Tipo de cambio | Ejemplo de commit | Versión |
+|----------------|-------------------|---------|
+| Breaking | `feat!: …` o `BREAKING CHANGE:` | `1.8.0` → `2.0.0` |
+| Feature | `feat: …` | `1.8.0` → `1.9.0` |
+| Fix u otro | `fix: …`, `docs: …`, `chore: …` | `1.8.0` → `1.8.1` |
+
+Si `package.json` ya tiene una versión distinta al último tag, CI respeta esa versión manual. Si el tag ya existe, reemplaza el `.vsix`.
 
 Descárgalo desde [Releases](https://github.com/stiwarsaltos/trello-branch/releases) e instálalo con **Extensions: Install from VSIX…**.
 

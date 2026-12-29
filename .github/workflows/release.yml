@@ -9,12 +9,18 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -25,24 +31,63 @@ jobs:
       - name: Install
         run: npm ci
 
+      - name: Resolve next version
+        id: version
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          payload="$(node .github/scripts/next-version.mjs)"
+          echo "$payload"
+          echo "action=$(echo "$payload" | jq -r .action)" >> "$GITHUB_OUTPUT"
+          echo "version=$(echo "$payload" | jq -r .version)" >> "$GITHUB_OUTPUT"
+          echo "level=$(echo "$payload" | jq -r .level)" >> "$GITHUB_OUTPUT"
+
+      - name: Skip release
+        if: steps.version.outputs.action == 'skip'
+        run: echo "No hay commits nuevos desde el último tag."
+
+      - name: Bump version
+        if: steps.version.outputs.action == 'bump'
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          current="$(node -p "require('./package.json').version")"
+          if [ "$current" != "$version" ]; then
+            npm version "$version" --no-git-tag-version
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json
+          if git diff --cached --quiet; then
+            echo "La versión ya estaba en ${version}."
+          else
+            git commit -m "chore: bump version to v${version} [skip ci]"
+          fi
+          git tag "v${version}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          git push origin "v${version}"
+
       - name: Package VSIX
+        if: steps.version.outputs.action != 'skip'
         run: npx --yes @vscode/vsce package
 
       - name: Publish GitHub Release
+        if: steps.version.outputs.action != 'skip'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="$(node -p "require('./package.json').version")"
+          version="${{ steps.version.outputs.version }}"
           tag="v${version}"
           vsix="$(ls -1 *.vsix)"
           title="trello-branch ${tag}"
+          target="$(git rev-parse HEAD)"
 
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "$vsix" --clobber
           else
             gh release create "$tag" "$vsix" \
-              --target "$GITHUB_SHA" \
+              --target "$target" \
               --title "$title" \
               --generate-notes \
               --latest
